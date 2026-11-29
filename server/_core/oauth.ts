@@ -50,7 +50,7 @@ export function registerOAuthRoutes(app: Express) {
     res.clearCookie(STATE_COOKIE, cookieOptions);
 
     if (!expectedState || state !== expectedState) {
-      res.status(403).json({ error: "invalid oauth state" });
+      res.redirect(302, "/api/oauth/login");
       return;
     }
 
@@ -72,9 +72,8 @@ export function registerOAuthRoutes(app: Express) {
       });
 
       if (!tokenRes.ok) {
-        const errText = await tokenRes.text();
-        console.error("[OAuth] Token exchange failed:", errText);
-        res.status(500).json({ error: "Failed to exchange Google code" });
+        console.error("[OAuth] Token exchange failed:", await tokenRes.text());
+        res.status(500).send("Google token exchange failed");
         return;
       }
 
@@ -84,25 +83,32 @@ export function registerOAuthRoutes(app: Express) {
       });
 
       if (!userRes.ok) {
-        res.status(500).json({ error: "Failed to fetch Google user info" });
+        res.status(500).send("Failed to fetch Google profile");
         return;
       }
 
       const profile = (await userRes.json()) as { id: string; email?: string; name?: string };
       const openId = `google_${profile.id}`;
-      const isAdmin = profile.email?.toLowerCase() === "dawoodrababh2008@gmail.com";
+      const email = profile.email ?? null;
+      const isAdmin = email?.toLowerCase() === "dawoodrababh2008@gmail.com";
 
-      await db.upsertUser({
-        openId,
-        name: profile.name || profile.email || "مستخدم",
-        email: profile.email ?? null,
-        loginMethod: "google",
-        ...(isAdmin ? { role: "admin" as const } : {}),
-        lastSignedIn: new Date(),
-      });
+      try {
+        await db.upsertUser({
+          openId,
+          name: profile.name || email || "مستخدم",
+          email,
+          loginMethod: "google",
+          role: isAdmin ? "admin" : "user",
+          lastSignedIn: new Date(),
+        });
+      } catch (dbErr) {
+        console.error("[OAuth] Initial DB upsert warning:", dbErr);
+      }
 
       const sessionToken = await sdk.createSessionToken(openId, {
-        name: profile.name || profile.email || "user",
+        name: profile.name || email || "user",
+        email: email ?? undefined,
+        role: isAdmin ? "admin" : "user",
         expiresInMs: ONE_YEAR_MS,
       });
 
@@ -110,7 +116,7 @@ export function registerOAuthRoutes(app: Express) {
       res.redirect(302, "/");
     } catch (error) {
       console.error("[OAuth] Callback failed", error);
-      res.status(500).json({ error: "OAuth callback failed" });
+      res.status(500).send("OAuth callback failed");
     }
   });
 }

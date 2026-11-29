@@ -14,7 +14,7 @@ export type Product = {
 };
 
 export const assets = {
-  hero: "/manus-storage/hero-souk_8a8e0cb2.jpg",
+  hero: "https://images.unsplash.com/photo-1513519245088-0e12902e5a38?auto=format&fit=crop&w=1400&q=80",
 };
 
 export const categories = [
@@ -35,7 +35,7 @@ export const products: Product[] = [
     seller: "مخبز السعادة",
     sellerPhone: "962790000000",
     category: "food",
-    image: "/manus-storage/product-cake_86aef5c9.jpg",
+    image: "https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&w=800&q=80",
     isVIP: true,
   },
   {
@@ -47,7 +47,7 @@ export const products: Product[] = [
     seller: "لمسة نور",
     sellerPhone: "962790000001",
     category: "decor",
-    image: "/manus-storage/product-candle_051920d0.jpg",
+    image: "https://images.unsplash.com/photo-1602874801007-bd458bb1b8b6?auto=format&fit=crop&w=800&q=80",
     isVIP: true,
   },
   {
@@ -59,7 +59,7 @@ export const products: Product[] = [
     seller: "خيط وحكاية",
     sellerPhone: "962790000002",
     category: "crochet",
-    image: "/manus-storage/product-crochet_b42283f6.jpg",
+    image: "https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=800&q=80",
   },
   {
     id: "embroidery-1",
@@ -70,7 +70,7 @@ export const products: Product[] = [
     seller: "إبرة وحنين",
     sellerPhone: "962790000003",
     category: "decor",
-    image: "/manus-storage/product-embroidery_6680b238.jpg",
+    image: "https://images.unsplash.com/photo-1528459801416-a9e53bbf4e17?auto=format&fit=crop&w=800&q=80",
     isVIP: true,
   },
   {
@@ -82,7 +82,7 @@ export const products: Product[] = [
     seller: "هدية من القلب",
     sellerPhone: "962790000004",
     category: "gifts",
-    image: "/manus-storage/product-giftbox_dac71a12.jpg",
+    image: "https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=800&q=80",
   },
   {
     id: "jewelry-1",
@@ -93,7 +93,7 @@ export const products: Product[] = [
     seller: "تفاصيل ذهبية",
     sellerPhone: "962790000005",
     category: "accessories",
-    image: "/manus-storage/product-jewelry_0a06dea5.jpg",
+    image: "https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&w=800&q=80",
     isVIP: true,
   },
 ];

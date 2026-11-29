@@ -11,6 +11,8 @@ export type SessionPayload = {
   openId: string;
   appId: string;
   name: string;
+  email?: string;
+  role?: "user" | "admin";
 };
 
 export type AuthenticatedUser = User;
@@ -22,12 +24,13 @@ class SDKServer {
   }
 
   private getSessionSecret() {
-    return new TextEncoder().encode(ENV.cookieSecret || "souq-abda-default-secret-key-change-me");
+    const secret = process.env.JWT_SECRET || ENV.cookieSecret || "souq-abda-default-secret-key-change-me";
+    return new TextEncoder().encode(secret);
   }
 
   async createSessionToken(
     openId: string,
-    options: { expiresInMs?: number; name?: string } = {}
+    options: { expiresInMs?: number; name?: string; email?: string; role?: "user" | "admin" } = {}
   ): Promise<string> {
     const issuedAt = Date.now();
     const expiresInMs = options.expiresInMs ?? ONE_YEAR_MS;
@@ -38,25 +41,27 @@ class SDKServer {
       openId,
       appId: ENV.appId || "souq-abda",
       name: options.name || "user",
+      email: options.email || "",
+      role: options.role || "user",
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
       .setExpirationTime(expirationSeconds)
       .sign(secretKey);
   }
 
-  async verifySession(
-    cookieValue: string | undefined | null
-  ): Promise<{ openId: string; appId: string; name: string } | null> {
+  async verifySession(cookieValue: string | undefined | null): Promise<SessionPayload | null> {
     if (!cookieValue) return null;
     try {
       const secretKey = this.getSessionSecret();
       const { payload } = await jwtVerify(cookieValue, secretKey, { algorithms: ["HS256"] });
-      const { openId, appId, name } = payload as Record<string, unknown>;
+      const { openId, appId, name, email, role } = payload as Record<string, unknown>;
       if (typeof openId !== "string" || !openId) return null;
       return {
         openId,
         appId: typeof appId === "string" ? appId : "souq-abda",
         name: typeof name === "string" ? name : "user",
+        email: typeof email === "string" ? email : undefined,
+        role: role === "admin" ? "admin" : "user",
       };
     } catch {
       return null;
@@ -76,7 +81,19 @@ class SDKServer {
     const session = await this.verifySession(sessionToken);
     if (!session) throw ForbiddenError("Invalid session cookie");
 
-    const user = await db.getUserByOpenId(session.openId);
+    let user = await db.getUserByOpenId(session.openId);
+    if (!user) {
+      const isAdmin = session.email?.toLowerCase() === "dawoodrababh2008@gmail.com";
+      await db.upsertUser({
+        openId: session.openId,
+        name: session.name || "مستخدم",
+        email: session.email || null,
+        loginMethod: "google",
+        role: isAdmin ? "admin" : "user",
+        lastSignedIn: new Date(),
+      });
+      user = await db.getUserByOpenId(session.openId);
+    }
     if (!user) throw ForbiddenError("User not found");
 
     await db.upsertUser({ openId: user.openId, lastSignedIn: new Date() });
