@@ -1,3 +1,4 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import mysql from "mysql2/promise";
 import { and, count, desc, eq, gt, ne, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
@@ -14,6 +15,23 @@ import {
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 import { formatJordanWhatsappNumber } from "../shared/phone";
+
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash) return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const keyBuf = Buffer.from(keyHex, "hex");
+  const derivedBuf = scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return timingSafeEqual(keyBuf, derivedBuf);
+}
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -418,4 +436,81 @@ export async function decideSlotUpgradeRequest(id: number, status: "approved" | 
     await db.update(sellerApplications).set({ maxProducts: sql`${sellerApplications.maxProducts} + ${request.requestedSlots}` }).where(eq(sellerApplications.id, request.sellerApplicationId));
   }
   return getSlotUpgradeRequestById(id);
+}
+
+export async function createSellerByPhone(input: {
+  phone: string;
+  password: string;
+  projectName: string;
+  fullName?: string;
+  category?: string;
+  description?: string;
+}) {
+  const db = await requireDb();
+  const normalizedPhone = formatJordanWhatsappNumber(input.phone) ?? input.phone.replace(/\D/g, "");
+  const phoneOpenId = `phone:${normalizedPhone}`;
+  const passwordHash = hashPassword(input.password);
+
+  const existingUser = await getUserByOpenId(phoneOpenId);
+  if (existingUser) {
+    throw new Error("يوجد حساب مسجل مسبقاً بهذا الرقم، جرّب تسجيل الدخول");
+  }
+
+  await db.insert(users).values({
+    openId: phoneOpenId,
+    name: input.fullName || input.projectName,
+    email: null,
+    loginMethod: "phone",
+    role: "user",
+    passwordHash,
+    lastSignedIn: new Date(),
+  } as InsertUser);
+
+  const createdUsers = await db.select().from(users).where(eq(users.openId, phoneOpenId)).limit(1);
+  const createdUser = createdUsers[0];
+
+  const appResult = await db.insert(sellerApplications).values({
+    userId: createdUser?.id,
+    userEmail: null,
+    fullName: input.fullName || input.projectName,
+    projectName: input.projectName,
+    whatsapp: normalizedPhone,
+    category: input.category || "other",
+    description: input.description || "متجر منزلي على سوق أبدع",
+    planType: "free_trial",
+    receiptUrl: "",
+    senderAccountName: "تسجيل بالرقم",
+    status: "pending",
+  });
+
+  const applicationId = Number((appResult as unknown as [{ insertId: number }])[0]?.insertId);
+  return {
+    user: createdUser,
+    applicationId,
+    status: "pending" as const,
+  };
+}
+
+export async function verifySellerPhoneCredentials(phone: string, password: string) {
+  const db = await requireDb();
+  const normalizedPhone = formatJordanWhatsappNumber(phone) ?? phone.replace(/\D/g, "");
+  const phoneOpenId = `phone:${normalizedPhone}`;
+
+  const foundUsers = await db.select().from(users).where(eq(users.openId, phoneOpenId)).limit(1);
+  const user = foundUsers[0] as (User & { passwordHash?: string | null }) | undefined;
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return null;
+  }
+
+  const apps = await db
+    .select()
+    .from(sellerApplications)
+    .where(eq(sellerApplications.userId, user.id))
+    .orderBy(desc(sellerApplications.createdAt))
+    .limit(1);
+
+  return {
+    user,
+    seller: apps[0] ?? null,
+  };
 }
