@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { COOKIE_NAME } from "@shared/const";
+import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 import { formatJordanWhatsappNumber } from "../shared/phone";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { sdk } from "./_core/sdk";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { storagePut, storagePutReceipt, validateReceiptUpload } from "./storage";
@@ -11,6 +12,7 @@ import {
   createMediaFile,
   createDirectFreeTrial,
   createProduct,
+  createSellerByPhone,
   createSlotUpgradeRequest,
   createSellerApplication,
   decideSlotUpgradeRequest,
@@ -38,6 +40,7 @@ import {
   deleteSellerProduct,
   renewSeller,
   setSellerSuspended,
+  verifySellerPhoneCredentials,
 } from "./db";
 
 const MAX_ACTIVE_SELLERS = 30;
@@ -95,7 +98,6 @@ const slotUpgradeInput = z.object({
   referenceNumber: z.string().trim().max(120).optional(),
 });
 
-
 function makeAccessToken() {
   return `AB${randomBytes(4).toString("hex").toUpperCase()}`;
 }
@@ -103,10 +105,6 @@ function makeAccessToken() {
 function parseBase64Data(data: string) {
   const match = data.match(/^data:([^;]+);base64,(.*)$/);
   return { mimeType: match?.[1] ?? "", base64: match?.[2] ?? data };
-}
-
-function planAmount(planType: "monthly" | "yearly") {
-  return planType === "monthly" ? "10" : "100";
 }
 
 function canManageSeller(user: { email?: string | null; id: number }, seller: { userId: number | null; userEmail: string | null }) {
@@ -133,6 +131,81 @@ export const appRouter = router({
     }),
   }),
   seller: router({
+    phoneRegister: publicProcedure
+      .input(
+        z.object({
+          phone: z.string().trim().min(8).max(32),
+          password: z.string().min(4).max(128),
+          projectName: z.string().trim().min(2).max(160),
+          fullName: z.string().trim().min(2).max(160).optional(),
+          category: z.string().trim().min(1).max(64).default("هدايا"),
+          description: z.string().trim().max(5000).default("متجر منزلي على سوق أبدع"),
+        })
+      )
+      .mutation(async ({ input }) => {
+        const formattedPhone = formatJordanWhatsappNumber(input.phone) ?? input.phone.replace(/\D/g, "");
+        if (!formattedPhone) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "يرجى إدخال رقم هاتف صحيح" });
+        }
+
+        try {
+          return await createSellerByPhone({
+            phone: formattedPhone,
+            password: input.password,
+            projectName: input.projectName,
+            fullName: input.fullName || input.projectName,
+            category: input.category,
+            description: input.description,
+          });
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: error instanceof Error ? error.message : "تعذر إنشاء الحساب بالرقم",
+          });
+        }
+      }),
+
+    phoneLogin: publicProcedure
+      .input(
+        z.object({
+          phone: z.string().trim().min(8).max(32),
+          password: z.string().min(1).max(128),
+        })
+      )
+      .mutation(async ({ input, ctx }) => {
+        const formattedPhone = formatJordanWhatsappNumber(input.phone) ?? input.phone.replace(/\D/g, "");
+        if (!formattedPhone) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "يرجى إدخال رقم هاتف صحيح" });
+        }
+
+        const account = await verifySellerPhoneCredentials(formattedPhone, input.password);
+        if (!account || !account.user) {
+          throw new TRPCError({ code: "UNAUTHORIZED", message: "رقم الهاتف أو كلمة السر غير صحيحة" });
+        }
+
+        if (!account.seller || account.seller.status !== "approved") {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "طلب المتجر قيد المراجعة أو غير مفعّل بعد",
+          });
+        }
+
+        if (typeof (sdk as { createSessionToken?: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken === "function") {
+          const token = await (sdk as { createSessionToken: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken(
+            account.user.openId,
+            { expiresInMs: ONE_YEAR_MS }
+          );
+          const cookieOptions = getSessionCookieOptions(ctx.req);
+          ctx.res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
+        }
+
+        return {
+          success: true,
+          seller: account.seller,
+          accessToken: account.seller.accessToken,
+        };
+      }),
+
     submitApplication: publicProcedure.input(applicationInput).mutation(async ({ input, ctx }) => {
       const isFreeTrial = input.planType === "free_trial";
       if (!input.whatsapp?.trim() && !input.socialUrl?.trim()) {
@@ -279,11 +352,11 @@ export const appRouter = router({
     }),
   }),
   admin: router({
-    applications: adminProcedure.input(z.object({})).query(async ({ input }) => {
+    applications: adminProcedure.input(z.object({})).query(async () => {
       return listSellerApplications();
     }),
-    overview: adminProcedure.input(z.object({})).query(async ({ input }) => { return getAdminOverview(); }),
-    products: adminProcedure.input(z.object({})).query(async ({ input }) => { return listAdminProducts(); }),
+    overview: adminProcedure.input(z.object({})).query(async () => { return getAdminOverview(); }),
+    products: adminProcedure.input(z.object({})).query(async () => { return listAdminProducts(); }),
     setFeatured: adminProcedure.input(z.object({ id: z.number().int().positive(), isFeatured: z.boolean() })).mutation(async ({ input }) => { return setProductFeatured(input.id, input.isFeatured); }),
     deleteProduct: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => { return deleteProduct(input.id); }),
     renewSeller: adminProcedure.input(z.object({ id: z.number().int().positive(), days: z.number().int().min(1).max(365).default(30) })).mutation(async ({ input }) => { return renewSeller(input.id, input.days); }),
@@ -294,7 +367,7 @@ export const appRouter = router({
     decideSlotUpgrade: adminProcedure.input(z.object({ id: z.number().int().positive(), status: z.enum(["approved", "rejected"]) })).mutation(async ({ input }) => {
       return decideSlotUpgradeRequest(input.id, input.status);
     }),
-    trialSettings: adminProcedure.input(z.object({})).query(async ({ input }) => {
+    trialSettings: adminProcedure.input(z.object({})).query(async () => {
       const settings = await getPlatformSettings();
       return { ...settings, used: await getActiveFreeTrialCount() };
     }),
