@@ -424,4 +424,96 @@ export const appRouter = router({
     overview: adminProcedure.input(z.object({})).query(async () => getAdminOverview()),
     products: adminProcedure.input(z.object({})).query(async () => listAdminProducts()),
     setFeatured: adminProcedure.input(z.object({ id: z.number().int().positive(), isFeatured: z.boolean() })).mutation(async ({ input }) => setProductFeatured(input.id, input.isFeatured)),
-    deleteProduct: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => deleteProduct(input.id
+    deleteProduct: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => deleteProduct(input.id)),
+    renewSeller: adminProcedure.input(z.object({ id: z.number().int().positive(), days: z.number().int().min(1).max(365).default(30) })).mutation(async ({ input }) => renewSeller(input.id, input.days)),
+    suspendSeller: adminProcedure.input(z.object({ id: z.number().int().positive(), suspended: z.boolean() })).mutation(async ({ input }) => setSellerSuspended(input.id, input.suspended)),
+    slotUpgradeRequests: adminProcedure.input(z.object({})).query(async () => listSlotUpgradeRequests()),
+    decideSlotUpgrade: adminProcedure.input(z.object({ id: z.number().int().positive(), status: z.enum(["approved", "rejected"]) })).mutation(async ({ input }) => decideSlotUpgradeRequest(input.id, input.status)),
+    trialSettings: adminProcedure.input(z.object({})).query(async () => {
+      const settings = await getPlatformSettings();
+      return { ...settings, used: await getActiveFreeTrialCount() };
+    }),
+    updateTrialSettings: adminProcedure
+      .input(
+        z.object({
+          maxFreeTrials: z.number().int().min(0).max(10000).optional(),
+          isFreeTrialOpen: z.boolean().optional(),
+          announcementText: z.string().max(1000).nullable().optional(),
+          isAnnouncementActive: z.boolean().optional(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        if (input.maxFreeTrials !== undefined) {
+          const used = await getActiveFreeTrialCount();
+          if (input.maxFreeTrials < used) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: `لا يمكن ضبط الحد الأقصى أقل من المقاعد المستخدمة (${used})` });
+          }
+        }
+        return updatePlatformSettings(input);
+      }),
+    grantFreeTrial: adminProcedure
+      .input(
+        z.object({
+          projectName: z.string().trim().min(2).max(160),
+          whatsapp: z.string().trim().min(8).max(32),
+          userEmail: z.string().email().optional(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        const settings = await getPlatformSettings();
+        const used = await getActiveFreeTrialCount();
+        if (used >= (settings?.maxFreeTrials ?? 30)) {
+          throw new TRPCError({ code: "PRECONDITION_FAILED", message: "لا توجد مقاعد مجانية متاحة" });
+        }
+        const accessToken = makeAccessToken();
+        return createDirectFreeTrial({
+          projectName: input.projectName,
+          whatsapp: input.whatsapp,
+          userEmail: input.userEmail,
+          accessToken,
+          trialEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        });
+      }),
+    decideApplication: adminProcedure
+      .input(
+        z.object({
+          id: z.number().int().positive(),
+          status: z.enum(["approved", "rejected"]),
+        })
+      )
+      .mutation(async ({ input }) => {
+        const current = await getSellerApplicationById(input.id);
+        if (!current) throw new TRPCError({ code: "NOT_FOUND", message: "طلب البائع غير موجود" });
+        if (input.status === "approved" && current.status !== "approved") {
+          if (current.planType === "free_trial") {
+            const settings = await getPlatformSettings();
+            const used = await getActiveFreeTrialCount();
+            if (used >= (settings?.maxFreeTrials ?? 30)) {
+              throw new TRPCError({ code: "PRECONDITION_FAILED", message: "تم بلوغ الحد الأقصى للمقاعد المجانية" });
+            }
+          } else {
+            const activeCount = await getActiveSellerCount();
+            if (activeCount >= MAX_ACTIVE_SELLERS) {
+              throw new TRPCError({ code: "PRECONDITION_FAILED", message: "تم بلوغ الحد الأقصى: 30 متجراً نشطاً" });
+            }
+            if (!current.receiptUrl || !current.senderAccountName) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "لا يمكن التفعيل دون إيصال واسم صاحب الحساب" });
+            }
+          }
+        }
+        const end =
+          input.status === "approved"
+            ? new Date(Date.now() + (current.planType === "yearly" ? 365 : 30) * 24 * 60 * 60 * 1000)
+            : undefined;
+        return decideSellerApplication(
+          input.id,
+          input.status,
+          input.status === "approved" ? makeAccessToken() : undefined,
+          input.status === "approved" && current.planType === "free_trial" ? end : undefined,
+          end
+        );
+      }),
+  }),
+});
+
+export type AppRouter = typeof appRouter;
