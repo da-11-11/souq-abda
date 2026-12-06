@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { LogOut, Search, Menu, ShoppingBag, X, Phone, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -7,6 +7,7 @@ import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
 
 export function Navbar() {
+  const [, setLocation] = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState<"phone" | "google">("phone");
@@ -14,9 +15,7 @@ export function Navbar() {
 
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
-  const [projectName, setProjectName] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const { user, isAuthenticated, logout } = useAuth();
   const isAdmin = user?.email?.toLowerCase() === "dawoodrababh2008@gmail.com";
@@ -29,27 +28,29 @@ export function Navbar() {
         sessionStorage.setItem("sellerToken", data.accessToken);
       }
       setIsAuthModalOpen(false);
-      window.location.reload();
+      if (data.seller?.status === "approved") {
+        window.location.href = "/";
+      } else {
+        setLocation("/register-seller");
+      }
     },
     onError: (err) => {
-      setErrorMsg(err.message || "تعذر تسجيل الدخول بالرقم");
+      setErrorMsg(err.message || "رقم الواتساب أو كلمة السر غير صحيحة");
     },
   });
 
   const phoneRegisterMutation = trpc.seller.phoneRegister.useMutation({
     onSuccess: () => {
-      setSuccessMsg("تم إرسال طلب متجرك بنجاح! بعد موافقة الإدارة ستتمكن من الدخول بالرقم وكلمة السر.");
-      setPhoneMode("login");
-      setPassword("");
+      setIsAuthModalOpen(false);
+      setLocation("/register-seller");
     },
     onError: (err) => {
-      setErrorMsg(err.message || "تعذر إرسال الطلب، تأكد من البيانات");
+      setErrorMsg(err.message || "تعذر إنشاء الحساب، تأكد من الرقم");
     },
   });
 
   const openAuthModal = () => {
     setErrorMsg(null);
-    setSuccessMsg(null);
     setAuthTab("phone");
     setIsAuthModalOpen(true);
   };
@@ -62,28 +63,24 @@ export function Navbar() {
   const handlePhoneSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setSuccessMsg(null);
 
-    if (!phone.trim() || phone.trim().length < 8) {
-      setErrorMsg("يرجى إدخال رقم هاتف صحيح (مثال: 07XXXXXXXX).");
+    const cleanedPhone = phone.trim();
+    if (!cleanedPhone || cleanedPhone.length < 8) {
+      setErrorMsg("يرجى إدخال رقم واتساب صحيح (مثال: 07XXXXXXXX).");
       return;
     }
     if (!password || password.length < 4) {
       setErrorMsg("يرجى إدخال كلمة سر واضحة يسهل تذكرها.");
       return;
     }
-    if (phoneMode === "register" && !projectName.trim()) {
-      setErrorMsg("يرجى إدخال اسم المتجر.");
-      return;
-    }
 
     if (phoneMode === "login") {
-      phoneLoginMutation.mutate({ phone: phone.trim(), password });
+      phoneLoginMutation.mutate({ phone: cleanedPhone, password });
     } else {
       phoneRegisterMutation.mutate({
-        phone: phone.trim(),
+        phone: cleanedPhone,
         password,
-        projectName: projectName.trim(),
+        projectName: `متجر ${cleanedPhone}`,
       });
     }
   };
@@ -255,7 +252,7 @@ export function Navbar() {
         )}
       </nav>
 
-      {/* نافذة تسجيل الدخول بخيارين: عبر الرقم أو عبر Google */}
+      {/* نافذة تسجيل الدخول المبسطة */}
       {isAuthModalOpen && (
         <div
           dir="rtl"
@@ -273,26 +270,25 @@ export function Navbar() {
 
             <h2 className="text-lg font-bold text-gray-900">تسجيل الدخول إلى سوق أبدع</h2>
             <p className="mt-1 text-xs text-gray-500">
-              اختر الطريقة الأسهل لك للدخول أو تسجيل متجرك بدون جيميل
+              اختر الدخول عبر الواتساب أو عبر الجوجل
             </p>
 
-            {/* الخياران داخل نفس الصفحة */}
+            {/* الخياران */}
             <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-gray-100 p-1">
               <button
                 type="button"
                 onClick={() => {
                   setAuthTab("phone");
                   setErrorMsg(null);
-                  setSuccessMsg(null);
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-bold transition ${
                   authTab === "phone"
-                    ? "bg-primary text-white shadow-xs"
+                    ? "bg-emerald-600 text-white shadow-xs"
                     : "text-gray-700 hover:bg-white/60"
                 }`}
               >
                 <Phone className="h-3.5 w-3.5" />
-                تسجيل دخول عبر الرقم
+                تسجيل دخول عبر الواتساب
               </button>
 
               <button
@@ -300,85 +296,67 @@ export function Navbar() {
                 onClick={() => {
                   setAuthTab("google");
                   setErrorMsg(null);
-                  setSuccessMsg(null);
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-bold transition ${
                   authTab === "google"
-                    ? "bg-primary text-white shadow-xs"
+                    ? "bg-orange-500 text-white shadow-xs"
                     : "text-gray-700 hover:bg-white/60"
                 }`}
               >
                 <Mail className="h-3.5 w-3.5" />
-                دخول عبر Google
+                تسجيل دخول عبر الجوجل
               </button>
             </div>
 
             {authTab === "google" ? (
               <div className="mt-5 space-y-3">
                 <p className="text-xs leading-relaxed text-gray-600">
-                  الدخول باستخدام حساب جيميل. إذا كنت تفتح الرابط من داخل فيسبوك وواجهت مشكلة، يُفضّل فتحه في متصفح Chrome.
+                  الدخول السريع باستخدام حساب الجيميل الخاص بك.
                 </p>
                 <Button
                   type="button"
                   onClick={handleGoogleLogin}
-                  className="w-full rounded-xl bg-gray-900 py-5 text-sm font-bold text-white hover:bg-gray-800"
+                  className="w-full rounded-xl bg-gradient-to-r from-orange-500 to-amber-600 py-5 text-sm font-bold text-white hover:opacity-95"
                 >
-                  المتابعة عبر Google
+                  المتابعة عبر الجوجل
                 </Button>
               </div>
             ) : (
               <form onSubmit={handlePhoneSubmit} className="mt-4 space-y-3.5">
-                <div className="flex items-center gap-4 border-b border-gray-100 pb-2 text-xs font-bold">
+                <div className="flex items-center justify-between border-b border-gray-100 pb-2 text-xs font-bold">
                   <button
                     type="button"
                     onClick={() => {
                       setPhoneMode("login");
                       setErrorMsg(null);
-                      setSuccessMsg(null);
                     }}
                     className={
                       phoneMode === "login"
-                        ? "text-primary underline underline-offset-4"
+                        ? "text-emerald-700 underline underline-offset-4"
                         : "text-gray-400 hover:text-gray-700"
                     }
                   >
-                    لدي حساب سابق
+                    تسجيل دخول
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setPhoneMode("register");
                       setErrorMsg(null);
-                      setSuccessMsg(null);
                     }}
                     className={
                       phoneMode === "register"
-                        ? "text-primary underline underline-offset-4"
+                        ? "text-emerald-700 underline underline-offset-4"
                         : "text-gray-400 hover:text-gray-700"
                     }
                   >
-                    متجر جديد بدون جيميل
+                    إنشاء حساب جديد
                   </button>
                 </div>
 
-                {phoneMode === "register" && (
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-gray-700">
-                      اسم المتجر
-                    </label>
-                    <input
-                      type="text"
-                      value={projectName}
-                      onChange={(e) => setProjectName(e.target.value)}
-                      placeholder="مثال: لمسة فن أو مطبخ بيتي"
-                      className="w-full rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-sm outline-none focus:border-primary focus:bg-white"
-                    />
-                  </div>
-                )}
-
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-gray-700">
-                    رقم الهاتف (المعرّف الأساسي)
+                    رقم الواتساب
                   </label>
                   <input
                     type="tel"
@@ -386,7 +364,7 @@ export function Navbar() {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="07XXXXXXXX"
-                    className="w-full rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-right text-sm outline-none focus:border-primary focus:bg-white"
+                    className="w-full rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-right text-sm outline-none focus:border-emerald-600 focus:bg-white"
                   />
                 </div>
 
@@ -398,8 +376,12 @@ export function Navbar() {
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="اختر كلمة سر سهلة تتذكرها"
-                    className="w-full rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-sm outline-none focus:border-primary focus:bg-white"
+                    placeholder={
+                      phoneMode === "register"
+                        ? "أنشئ كلمة سر سهلة تتذكرها"
+                        : "أدخل كلمة السر"
+                    }
+                    className="w-full rounded-xl border border-gray-300 bg-gray-50 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-600 focus:bg-white"
                   />
                 </div>
 
@@ -409,22 +391,16 @@ export function Navbar() {
                   </div>
                 )}
 
-                {successMsg && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
-                    {successMsg}
-                  </div>
-                )}
-
                 <Button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full rounded-xl bg-gradient-to-r from-secondary to-primary py-5 text-sm font-bold text-white shadow-md"
+                  className="w-full rounded-xl bg-emerald-600 py-5 text-sm font-bold text-white shadow-md hover:bg-emerald-700"
                 >
                   {isSubmitting
-                    ? "جاري المعالجة..."
+                    ? "جاري المتابعة..."
                     : phoneMode === "login"
-                    ? "دخول بالرقم"
-                    : "إرسال طلب المتجر"}
+                    ? "دخول"
+                    : "إنشاء حساب ومتابعة"}
                 </Button>
               </form>
             )}
