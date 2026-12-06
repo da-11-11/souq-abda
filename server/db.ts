@@ -441,7 +441,7 @@ export async function decideSlotUpgradeRequest(id: number, status: "approved" | 
 export async function createSellerByPhone(input: {
   phone: string;
   password: string;
-  projectName: string;
+  projectName?: string;
   fullName?: string;
   category?: string;
   description?: string;
@@ -458,8 +458,9 @@ export async function createSellerByPhone(input: {
 
   await db.insert(users).values({
     openId: phoneOpenId,
-    name: input.fullName || input.projectName,
+    name: input.fullName || input.projectName || `حساب ${normalizedPhone}`,
     email: null,
+    phone: normalizedPhone,
     loginMethod: "phone",
     role: "user",
     passwordHash,
@@ -469,25 +470,9 @@ export async function createSellerByPhone(input: {
   const createdUsers = await db.select().from(users).where(eq(users.openId, phoneOpenId)).limit(1);
   const createdUser = createdUsers[0];
 
-  const appResult = await db.insert(sellerApplications).values({
-    userId: createdUser?.id,
-    userEmail: null,
-    fullName: input.fullName || input.projectName,
-    projectName: input.projectName,
-    whatsapp: normalizedPhone,
-    category: input.category || "other",
-    description: input.description || "متجر منزلي على سوق أبدع",
-    planType: "free_trial",
-    receiptUrl: "",
-    senderAccountName: "تسجيل بالرقم",
-    status: "pending",
-  });
-
-  const applicationId = Number((appResult as unknown as [{ insertId: number }])[0]?.insertId);
   return {
     user: createdUser,
-    applicationId,
-    status: "pending" as const,
+    phone: normalizedPhone,
   };
 }
 
