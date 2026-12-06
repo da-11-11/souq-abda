@@ -53,8 +53,8 @@ const applicationInput = z.object({
   category: z.string().trim().min(1).max(64),
   description: z.string().trim().min(10).max(5000),
   planType: z.enum(["free_trial", "monthly", "yearly"]).default("monthly"),
-  senderAccountName: z.preprocess((value) => typeof value === "string" && !value.trim() ? undefined : value, z.string().trim().min(2).max(160).optional()),
-  referenceNumber: z.preprocess((value) => typeof value === "string" && !value.trim() ? undefined : value, z.string().trim().max(120).optional()),
+  senderAccountName: z.preprocess((value) => (typeof value === "string" && !value.trim() ? undefined : value), z.string().trim().min(2).max(160).optional()),
+  referenceNumber: z.preprocess((value) => (typeof value === "string" && !value.trim() ? undefined : value), z.string().trim().max(120).optional()),
   receiptData: z.string().min(20).max(15_000_000).optional(),
   receiptFileName: z.string().trim().max(255).optional(),
   receiptMimeType: z.enum(["image/jpeg", "image/png"]).optional(),
@@ -108,7 +108,11 @@ function parseBase64Data(data: string) {
 }
 
 function canManageSeller(user: { email?: string | null; id: number }, seller: { userId: number | null; userEmail: string | null }) {
-  return user.email?.toLowerCase() === "dawoodrababh2008@gmail.com" || seller.userId === user.id || (!!user.email && seller.userEmail?.toLowerCase() === user.email.toLowerCase());
+  return (
+    user.email?.toLowerCase() === "dawoodrababh2008@gmail.com" ||
+    seller.userId === user.id ||
+    (!!user.email && seller.userEmail?.toLowerCase() === user.email.toLowerCase())
+  );
 }
 
 export const appRouter = router({
@@ -121,7 +125,16 @@ export const appRouter = router({
       return { success: true } as const;
     }),
   }),
-  catalog: router({ list: publicProcedure.query(() => listProducts()), announcement: publicProcedure.query(async () => { const settings = await getPlatformSettings(); return { text: settings?.announcementText ?? "", active: Boolean(settings?.isAnnouncementActive && settings?.announcementText) }; }) }),
+  catalog: router({
+    list: publicProcedure.query(() => listProducts()),
+    announcement: publicProcedure.query(async () => {
+      const settings = await getPlatformSettings();
+      return {
+        text: settings?.announcementText ?? "",
+        active: Boolean(settings?.isAnnouncementActive && settings?.announcementText),
+      };
+    }),
+  }),
   trial: router({
     getTrialStatus: publicProcedure.query(async () => {
       const settings = await getPlatformSettings();
@@ -148,10 +161,6 @@ export const appRouter = router({
           const created = await createSellerByPhone({
             phone: formattedPhone,
             password: input.password,
-            projectName: `حساب ${formattedPhone}`,
-            fullName: formattedPhone,
-            category: "هدايا",
-            description: "حساب مسجل برقم الواتساب",
           });
 
           const openId =
@@ -160,10 +169,9 @@ export const appRouter = router({
             `phone:${formattedPhone}`;
 
           if (typeof (sdk as { createSessionToken?: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken === "function") {
-            const token = await (sdk as { createSessionToken: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken(
-              openId,
-              { expiresInMs: ONE_YEAR_MS }
-            );
+            const token = await (
+              sdk as { createSessionToken: (openId: string, opts: { expiresInMs: number }) => Promise<string> }
+            ).createSessionToken(openId, { expiresInMs: ONE_YEAR_MS });
             const cookieOptions = getSessionCookieOptions(ctx.req);
             ctx.res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
           }
@@ -200,10 +208,9 @@ export const appRouter = router({
         }
 
         if (typeof (sdk as { createSessionToken?: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken === "function") {
-          const token = await (sdk as { createSessionToken: (openId: string, opts: { expiresInMs: number }) => Promise<string> }).createSessionToken(
-            account.user.openId,
-            { expiresInMs: ONE_YEAR_MS }
-          );
+          const token = await (
+            sdk as { createSessionToken: (openId: string, opts: { expiresInMs: number }) => Promise<string> }
+          ).createSessionToken(account.user.openId, { expiresInMs: ONE_YEAR_MS });
           const cookieOptions = getSessionCookieOptions(ctx.req);
           ctx.res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });
         }
@@ -238,4 +245,183 @@ export const appRouter = router({
       let receiptUrl: string | undefined;
       if (!isFreeTrial && input.receiptData) {
         const parsed = parseBase64Data(input.receiptData);
-        const mimeType = input.receiptMimeType || parsed.mime
+        const mimeType = input.receiptMimeType || parsed.mimeType;
+        if (mimeType !== parsed.mimeType && parsed.mimeType) throw new TRPCError({ code: "BAD_REQUEST", message: "نوع ملف الإيصال غير مطابق" });
+        const buffer = Buffer.from(parsed.base64, "base64");
+        try {
+          validateReceiptUpload(mimeType, buffer.length);
+        } catch (error) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "إيصال غير صالح" });
+        }
+        const uploaded = await storagePutReceipt(randomUUID(), buffer, mimeType);
+        receiptUrl = uploaded.url;
+      }
+      return createSellerApplication({
+        userId: ctx.user?.id,
+        userEmail: ctx.user?.email ?? undefined,
+        fullName: input.fullName,
+        projectName: input.projectName,
+        whatsapp: formatJordanWhatsappNumber(input.whatsapp) ?? undefined,
+        socialUrl: input.socialUrl?.trim() || undefined,
+        category: input.category,
+        description: input.description,
+        planType: input.planType,
+        receiptUrl: receiptUrl ?? "",
+        senderAccountName: isFreeTrial ? "" : input.senderAccountName!,
+        referenceNumber: input.referenceNumber,
+        trialEndsAt: isFreeTrial ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) : undefined,
+      } as Parameters<typeof createSellerApplication>[0]);
+    }),
+
+    loginWithAccount: protectedProcedure.query(async ({ ctx }) => {
+      if (!ctx.user) throw new TRPCError({ code: "UNAUTHORIZED", message: "يرجى تسجيل الدخول أولاً" });
+      const isOwner = ctx.user.email?.toLowerCase() === "dawoodrababh2008@gmail.com";
+      const seller = isOwner
+        ? await ensureOwnerSellerApplication({ userId: ctx.user.id, email: ctx.user.email!, fullName: ctx.user.name ?? undefined })
+        : await getSellerApplicationByAccount(ctx.user.id, ctx.user.email ?? undefined);
+      if (!seller || seller.status !== "approved" || !seller.accessToken) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "لا يوجد متجر مفعّل مرتبط بهذا الحساب" });
+      }
+      return seller;
+    }),
+
+    myApplication: publicProcedure.query(async ({ ctx }) => {
+      if (!ctx.user) throw new TRPCError({ code: "UNAUTHORIZED", message: "يرجى تسجيل الدخول أولاً" });
+      return getSellerApplicationByAccount(ctx.user.id, ctx.user.email ?? undefined);
+    }),
+
+    login: protectedProcedure.input(z.object({ accessToken: z.string().trim().min(4).max(32) })).query(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "رمز الدخول غير صحيح أو لم تتم الموافقة على الطلب بعد" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية إدارة هذا المتجر" });
+      return seller;
+    }),
+
+    updateProfile: protectedProcedure.input(profileInput).mutation(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية إدارة هذا المتجر" });
+      if (!input.whatsapp?.trim() && !input.socialUrl?.trim()) throw new TRPCError({ code: "BAD_REQUEST", message: "يرجى إدخال رقم واتساب أو رابط حساب إنستغرام/فيسبوك للتواصل" });
+      return updateSellerApplicationProfile({
+        id: seller.id,
+        fullName: input.fullName,
+        projectName: input.projectName,
+        whatsapp: formatJordanWhatsappNumber(input.whatsapp) ?? undefined,
+        socialUrl: input.socialUrl?.trim() || undefined,
+        category: input.category,
+        description: input.description,
+      });
+    }),
+
+    createProduct: protectedProcedure.input(productInput).mutation(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية إدارة هذا المتجر" });
+      const stats = await getSellerProductStats(seller.id);
+      if (stats.productCount >= seller.maxProducts) throw new TRPCError({ code: "PRECONDITION_FAILED", message: `وصل متجرك إلى الحد الأقصى من المنتجات (${seller.maxProducts}). اطلب زيادة السعة من لوحة المتجر.` });
+      let imageUrl = input.imageUrl || "/manus-storage/product-giftbox_dac71a12.jpg";
+      let imageKey: string | undefined;
+      let uploadedFile: { fileName: string; mimeType: string; sizeBytes: number } | undefined;
+      if (input.imageData) {
+        const parsed = parseBase64Data(input.imageData);
+        const mimeType = input.imageMimeType || parsed.mimeType;
+        const buffer = Buffer.from(parsed.base64, "base64");
+        if (!buffer.length || buffer.length > 10 * 1024 * 1024) throw new TRPCError({ code: "BAD_REQUEST", message: "حجم الصورة يجب أن يكون أقل من 10 ميغابايت" });
+        const safeName = (input.imageFileName || "product.jpg").replace(/[^a-z0-9._-]/gi, "-");
+        const uploaded = await storagePut(`products/${seller.id}/${Date.now()}-${safeName}`, buffer, mimeType);
+        imageUrl = uploaded.url;
+        imageKey = uploaded.key;
+        uploadedFile = { fileName: safeName, mimeType, sizeBytes: buffer.length };
+      }
+      const productId = await createProduct({
+        sellerApplicationId: seller.id,
+        name: input.name,
+        shortDescription: input.shortDescription,
+        description: input.description,
+        price: input.price,
+        seller: seller.projectName,
+        sellerPhone: seller.whatsapp ?? undefined,
+        category: input.category,
+        imageUrl,
+        imageKey,
+      });
+      if (uploadedFile && imageKey) await createMediaFile({ productId, storageKey: imageKey, url: imageUrl, ...uploadedFile });
+      return { id: String(productId), imageUrl };
+    }),
+
+    updateProduct: protectedProcedure.input(productInput.extend({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية تعديل هذا المنتج" });
+      let imageUrl: string | undefined;
+      let imageKey: string | undefined;
+      if (input.imageData) {
+        const parsed = parseBase64Data(input.imageData);
+        const buffer = Buffer.from(parsed.base64, "base64");
+        if (!buffer.length || buffer.length > 10 * 1024 * 1024) throw new TRPCError({ code: "BAD_REQUEST", message: "حجم الصورة يجب أن يكون أقل من 10 ميغابايت" });
+        const safeName = (input.imageFileName || "product.jpg").replace(/[^a-z0-9._-]/gi, "-");
+        const uploaded = await storagePut(`products/${seller.id}/${Date.now()}-${safeName}`, buffer, input.imageMimeType || parsed.mimeType);
+        imageUrl = uploaded.url;
+        imageKey = uploaded.key;
+      }
+      return updateSellerProduct({
+        id: input.id,
+        sellerApplicationId: seller.id,
+        name: input.name,
+        shortDescription: input.shortDescription,
+        description: input.description,
+        price: input.price,
+        category: input.category,
+        imageUrl,
+        imageKey,
+      });
+    }),
+
+    deleteProduct: protectedProcedure.input(z.object({ accessToken: z.string().trim().min(4).max(32), id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية حذف هذا المنتج" });
+      return deleteSellerProduct(input.id, seller.id);
+    }),
+
+    likeProduct: publicProcedure.input(z.object({ productId: z.number().int().positive() })).mutation(({ input }) => incrementProductMetric(input.productId, "likesCount")),
+
+    trackWhatsappClick: publicProcedure.input(whatsappClickInput).mutation(({ input, ctx }) => {
+      const identityKey = ctx.user ? `user:${ctx.user.id}` : input.visitorKey ? `visitor:${input.visitorKey}` : null;
+      if (!identityKey) throw new TRPCError({ code: "BAD_REQUEST", message: "تعذر التحقق من هوية الزائر" });
+      return recordWhatsappClick(input.productId, identityKey);
+    }),
+
+    productStats: protectedProcedure.input(z.object({ accessToken: z.string().trim().min(4).max(32) })).query(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية إدارة هذا المتجر" });
+      return { maxProducts: seller.maxProducts, ...(await getSellerProductStats(seller.id)) };
+    }),
+
+    requestSlotUpgrade: protectedProcedure.input(slotUpgradeInput).mutation(async ({ input, ctx }) => {
+      const seller = await getSellerApplicationByToken(input.accessToken.toUpperCase());
+      if (!seller || seller.status !== "approved") throw new TRPCError({ code: "UNAUTHORIZED", message: "انتهت صلاحية جلسة البائع" });
+      if (!canManageSeller(ctx.user, seller)) throw new TRPCError({ code: "FORBIDDEN", message: "لا تملك صلاحية إدارة هذا المتجر" });
+      const parsed = parseBase64Data(input.receiptData);
+      const buffer = Buffer.from(parsed.base64, "base64");
+      validateReceiptUpload(input.receiptMimeType, buffer.length);
+      const uploaded = await storagePutReceipt(`upgrade-${seller.id}-${randomUUID()}`, buffer, input.receiptMimeType);
+      const requestedSlots = input.planType === "single" ? 1 : 5;
+      return createSlotUpgradeRequest({
+        sellerApplicationId: seller.id,
+        planType: input.planType,
+        requestedSlots,
+        amount: input.planType === "single" ? "1" : "5",
+        receiptUrl: uploaded.url,
+        senderAccountName: input.senderAccountName,
+        referenceNumber: input.referenceNumber,
+      });
+    }),
+  }),
+  admin: router({
+    applications: adminProcedure.input(z.object({})).query(async () => listSellerApplications()),
+    overview: adminProcedure.input(z.object({})).query(async () => getAdminOverview()),
+    products: adminProcedure.input(z.object({})).query(async () => listAdminProducts()),
+    setFeatured: adminProcedure.input(z.object({ id: z.number().int().positive(), isFeatured: z.boolean() })).mutation(async ({ input }) => setProductFeatured(input.id, input.isFeatured)),
+    deleteProduct: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => deleteProduct(input.id
