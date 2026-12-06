@@ -316,7 +316,21 @@ export async function deleteProduct(id: number) {
 
 export async function renewSeller(id: number, days = 30) {
   const db = await requireDb();
-  await db.update(sellerApplications).set({ status: "approved", expiresAt: new Date(Date.now() + days * 24 * 60 * 60 * 1000) }).where(eq(sellerApplications.id, id));
+  const current = await getSellerApplicationById(id);
+  const now = Date.now();
+  const currentExpiryMs = current?.expiresAt ? new Date(current.expiresAt).getTime() : 0;
+  const baseMs = currentExpiryMs > now ? currentExpiryMs : now;
+  const nextExpiry = new Date(baseMs + days * 24 * 60 * 60 * 1000);
+
+  await db
+    .update(sellerApplications)
+    .set({
+      status: "approved",
+      expiresAt: nextExpiry,
+      ...(current?.planType === "free_trial" ? { trialEndsAt: nextExpiry } : {}),
+    })
+    .where(eq(sellerApplications.id, id));
+
   return getSellerApplicationById(id);
 }
 
